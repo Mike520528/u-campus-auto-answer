@@ -1,11 +1,11 @@
 ---
 name: u-campus-auto-answer
-description: 在 U校园（ucontent.unipus.cn / uai.unipus.cn）的教材页与单元测试页上自动作答——识别单选/多选、选词填空、短语变形、填空写作翻译、Task 改写六类题目，调大模型生成答案并按页面要求的控件类型填入，可选自动提交。触发词：U校园、unipus、ucontent、教材答案、单元测试答案、自动答题、刷题、unipus auto answer。
+description: 在 U校园（ucontent.unipus.cn / uai.unipus.cn）的教材页、单元测试、阶段检测页上自动作答——识别单选/多选、选词填空、短语变形、填空写作翻译、段落匹配、搭配完形、拖拽配对排序、时间轴填空八类题目（听力经本地 ASR 转写），调用大模型生成答案并按页面要求的控件类型填入，命中本地题库则零 token 直接填，可选自动提交。触发词：U校园、unipus、ucontent、教材答案、单元测试答案、自动答题、刷题、unipus auto answer。
 ---
 
 # U校园 自动答题 —— 给 AI agent 的操作手册
 
-这是一个**脚本猫用户脚本**（`u-campus-auto-answer.user.js`），不是命令行工具。它跑在用户的浏览器里，用用户自己的登录态和 API Key。agent 能做的是：把它装进用户的脚本猫、验证它正常注入、调试它的选择器。
+这是一个**脚本猫用户脚本**（`u-campus-auto-answer.user.js`，v0.8.2），不是命令行工具。它跑在用户的浏览器里，用用户自己的登录态和用户自己填的 API Key（脚本不带 key）。agent 能做的是：把它装进用户的脚本猫、验证它正常注入、调试它的选择器。
 
 ## 前置条件
 
@@ -62,6 +62,9 @@ sctl page eval --tab <tab> "document.dispatchEvent(new CustomEvent('uca:scan')),
 | 词库 | `.question-material-banked-cloze-reply .option` | 词库 DOM 里每个词出现两次，用这个选择器只取到一份 |
 | 空 | `.question-material-banked-cloze-scoop span.fe-scoop > .comp-abs-input > input` | 非 readonly，可赋值 |
 | 填空/写作 | `textarea.question-inputbox-input` | 右下角 `x/1000` 是**词数**不是字符数 |
+| 段落匹配/搭配空 | `.question-abs-material` 内的 scoop（`match` 候选 Para.x / `pick` 每空一份） | `match` 与 `pick` 用同一 scoop 结构，靠候选形态区分 |
+| 拖拽排序 | `.sequence-view` / `.sortable-list-wrapper` / `.sequence-reply-view-item-text`（左词） | 配对题左词带 `A.` 前缀，释义在右列 |
+| 听力音频 | 页面 `<audio>` 元素 src | ASR 抓取后送本地 `asr_server.py` |
 | 阅读正文 | `.question-common-abs-material` | 取可见且最长的那个，截 3000 字符 |
 | Directions | `.layout-direction-container` / `.layout-material-container` | Task 页和材料页不同 |
 | 题型页签 | `.pc-header-tab-default.tab` 里面的 `.pc-tab-view-container` | **点外层无效，必须点内层** |
@@ -71,7 +74,7 @@ sctl page eval --tab <tab> "document.dispatchEvent(new CustomEvent('uca:scan')),
 
 ## 调试通道
 
-脚本监听两个自定义事件，用来绕过模型、直接验证「识别」和「填写」两段链路。
+脚本监听自定义事件，用来绕过模型、直接验证「识别」和「填写」两段链路。
 
 **`uca:scan`** —— 扫当前可见页签并把结果写进面板状态行（不返回值，要读 DOM）：
 
@@ -105,6 +108,22 @@ sctl page eval --tab <tab> "Array.from(document.querySelectorAll('.fe-scoop inpu
 sctl page eval --tab <tab> "Array.from(document.querySelectorAll('.question-inputbox-input')).map(t=>t.value)"
 ```
 
+**`uca:bank`** —— 题库调试（v0.8.2 新增，本地 GM 存储的 `题库` 键，脚本分发时为空）：
+
+```js
+// 统计
+document.dispatchEvent(new CustomEvent('uca:bank', { detail: { op: 'stats' } }));
+document.querySelector('#uca-status').innerText
+// 期望形如：题库：192 条（choice 63 / fillblank 25 / …）
+// 全量导出（JSON 字符串）→ 导入到另一台机器：
+document.dispatchEvent(new CustomEvent('uca:bank', { detail: { op: 'export' } }));  // 结果在 #uca-status 之外的临时通道，按脚本日志读
+document.dispatchEvent(new CustomEvent('uca:bank', { detail: { op: 'import', data: <JSON 字符串> } }));
+// 清空（危险，先 export）
+document.dispatchEvent(new CustomEvent('uca:bank', { detail: { op: 'clear' } }));
+```
+
+题库机制：命中即零 token 直接填；交卷判分 ≥99.9%（`gateOnScore`）才入库，答错不固化；旧条目所在页判分 <100% 会自动重答。**分发版脚本必须保持空题库**——不要把个人题库 commit 进仓库。
+
 ## 坑
 
 1. **React 受控组件不能直接 `el.value = x`**。要用
@@ -118,6 +137,7 @@ sctl page eval --tab <tab> "Array.from(document.querySelectorAll('.question-inpu
 
 ## 已知未验证
 
-- 真实提交后的判分结果（本机只验证到填入，没点提交看分）。
-- 跨页签连续自动遍历（当前是「识别并作答本页」，一页一页来）。
-- `https://uai.unipus.cn/*` 作业页的题型结构（只按 `ucontent.unipus.cn` 的教材页写过）。
+- `currentScoreRatio()` 判分正则在真实交卷页上的鲁棒性（头号待办：曾有页面把「得分 4/4」抓成 400%）。
+- 判分回写（`watchGate`）在全部题型上的稳定性；`gateOnScore` 关闭时题库只增不校验。
+- 听力题端到端（ASR 服务 + `听力.asrUrl`）只在本机验证过转写链路。
+- `https://uai.unipus.cn/*` 作业页的题型结构（主要按 `ucontent.unipus.cn` 的教材页写过）。
